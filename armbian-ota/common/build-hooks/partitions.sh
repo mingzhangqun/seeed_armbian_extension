@@ -45,7 +45,8 @@ function ota_get_default_partition_sizes() {
         exit_with_error "Invalid EXTRA_ROOTFS_MIB_SIZE" "${extra_rootfs_mib}"
 
     if ota_raw_boot_enabled; then
-        OTA_BOOT_SIZE=${OTA_BOOT_SIZE:-256}
+        # 512: build-time ext4 staging (~275 MB before the FIT dd) overflows 256
+        OTA_BOOT_SIZE=${OTA_BOOT_SIZE:-512}
     else
         OTA_BOOT_SIZE=${OTA_BOOT_SIZE:-1024}
     fi
