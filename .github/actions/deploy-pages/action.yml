@@ -239,10 +239,19 @@ runs:
         [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
           || { echo "::error::missing pushed gh-pages commit"; exit 1; }
 
-        kick() { gh api --method POST "repos/$REPO/pages/builds" >/dev/null 2>&1; }
+        kick() {
+          # A swallowed kick is indistinguishable from a flaky API call — retry both the same way.
+          for attempt in 1 2 3; do
+            gh api --method POST "repos/$REPO/pages/builds" >/dev/null 2>&1 && return 0
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 5)) || return 1
+          done
+        }
         has_record() {
-          gh api "repos/$REPO/pages/builds?per_page=50" --jq '.[].commit' 2>/dev/null \
-            | grep -qx "$EXPECTED_COMMIT"
+          for attempt in 1 2 3; do
+            list="$(gh api "repos/$REPO/pages/builds?per_page=50" --jq '.[].commit' 2>/dev/null)" \
+              && grep -qx "$EXPECTED_COMMIT" <<<"$list" && return 0
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 5)) || return 1
+          done
         }
 
         kick || { echo "::error::POST /pages/builds failed — the site would serve stale content"; exit 1; }
@@ -254,10 +263,7 @@ runs:
         echo "::warning::no pages build record for ${EXPECTED_COMMIT:0:12} — re-kicking once"
         kick || true
         sleep 30
-        if has_record; then
-          echo "pages build record present after re-kick"
-          exit 0
-        fi
+        has_record && echo "pages build record present after re-kick" && exit 0
         # A swallowed build leaves the site on stale content, but a wedged
         # queue must not block the pipeline — annotate and let a re-run fix it.
         echo "::error::pages queue accepted no build for ${EXPECTED_COMMIT:0:12} — site is on stale content; re-run this job"
