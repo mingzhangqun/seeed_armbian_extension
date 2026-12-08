@@ -12,6 +12,18 @@ on:
         type: string
         default: "armbian-build:main"
 
+      # ── Vendor branch: vendor = 2017.09 U-Boot; vendor-next = v5 U-Boot
+      # (bootstd). U-Boot lineage only; the kernel slot stays whatever the
+      # build repo pins (rockchip_vendor_common.inc resolves it internally).
+      branch:
+        description: "Vendor branch (U-Boot lineage)"
+        required: true
+        type: choice
+        options:
+          - vendor
+          - vendor-next
+        default: vendor
+
       # ── Kernel source override; "default" = whatever armbian-build pins.
       # Branch must stay on the vendor slot's version line (checked in plan).
       linux_rockchip_repo:
@@ -280,11 +292,13 @@ jobs:
 
       - name: Resolve immutable kernel source revision
         # Always pin the kernel to a commit — no branch-floating window.
+        # Slot in rockchip_vendor_common.inc follows the branch input.
         id: kernel
         env:
           AB_REPO: ${{ steps.gen.outputs.ab_repo }}
           AB_COMMIT: ${{ steps.source.outputs.ab_commit }}
           LR_REPO: ${{ steps.gen.outputs.lr_repo }}
+          BRANCH: ${{ inputs.branch }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -292,9 +306,9 @@ jobs:
           [[ -n "$inc_body" ]] || { echo "::error::rockchip_vendor_common.inc unreadable at ${AB_COMMIT}"; exit 1; }
           if [[ -z "$LR_REPO" ]]; then
             slot_source="$(grep -oP "declare -g KERNELSOURCE='\K[^']+" <<<"$inc_body" | head -1)"
-            slot_branch="$(grep -A3 'vendor)' <<<"$inc_body" | grep -oP "KERNELBRANCH='branch:\K[^']+" | head -1)"
+            slot_branch="$(grep -A3 "${BRANCH})" <<<"$inc_body" | grep -oP "KERNELBRANCH='branch:\K[^']+" | head -1)"
             [[ -n "$slot_source" && -n "$slot_branch" ]] \
-              || { echo "::error::cannot parse the vendor slot pin from rockchip_vendor_common.inc"; exit 1; }
+              || { echo "::error::cannot parse the ${BRANCH} slot pin from rockchip_vendor_common.inc"; exit 1; }
             lr_repo_part="${slot_source#https://github.com/}"
             lr_repo_part="${lr_repo_part%.git}"
             lr_repo="${lr_repo_part}:${slot_branch}"
@@ -306,9 +320,9 @@ jobs:
           makefile_body="$(gh api "repos/${lr_repo%:*}/contents/Makefile?ref=${lr_commit}" --jq .content | base64 --decode)"
           kver="$(grep -E '^(VERSION|PATCHLEVEL) = ' <<<"$makefile_body" | awk '{print $3}' | paste -sd.)"
           if [[ -n "$LR_REPO" ]]; then
-            slot_ver="$(grep -A3 'vendor)' <<<"$inc_body" | grep -oP "KERNEL_MAJOR_MINOR=['\"]?\K[0-9]+\.[0-9]+" | head -1)"
+            slot_ver="$(grep -A3 "${BRANCH})" <<<"$inc_body" | grep -oP "KERNEL_MAJOR_MINOR=['\"]?\K[0-9]+\.[0-9]+" | head -1)"
             [[ -n "$kver" && "$kver" == "$slot_ver" ]] || {
-              echo "::error::kernel ${lr_repo%:*} is linux ${kver:-unknown}, but the vendor slot pins ${slot_ver:-unknown}; only same-version-line branches are supported"
+              echo "::error::kernel ${lr_repo%:*} is linux ${kver:-unknown}, but the ${BRANCH} slot pins ${slot_ver:-unknown}; only same-version-line branches are supported"
               exit 1
             }
           fi
@@ -319,6 +333,7 @@ jobs:
 
       - name: Print summary
         run: |
+          echo "Vendor branch: ${{ inputs.branch }}"
           echo "Total matrix entries: ${{ steps.gen.outputs.count }}"
           echo "Boards to release: ${{ steps.gen.outputs.boards }}"
           echo "Release tag: ${{ steps.gen.outputs.tag }}"
@@ -804,6 +819,9 @@ jobs:
           BOARD: ${{ matrix.board }}
           RELEASE: ${{ matrix.release }}
           DESKTOP_TIER: ${{ inputs.desktop_tier }}
+          # vendor = 2017.09 U-Boot; vendor-next = v5 U-Boot (bootstd).
+          # Passed as a command prefix below; build.sh reads the environment.
+          BRANCH: ${{ inputs.branch }}
           # Authenticates in-container GitHub API calls (aic8800 latest-release
           # lookup): anonymous quota is 60/hour per runner IP and gets exhausted.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -832,7 +850,7 @@ jobs:
           fi
 
           # shellcheck disable=SC2086
-          ./seeed-build.sh \
+          env BRANCH="$BRANCH" ./seeed-build.sh \
             $PROFILE \
             $SECURITY \
             -b "$BOARD" \
