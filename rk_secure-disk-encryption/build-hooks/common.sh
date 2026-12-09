@@ -135,10 +135,14 @@ function rk_secure_kernel_fit_template_path() {
 }
 
 function rk_secure_uboot_config_fragment_path() {
-    local platform
+    local platform suffix
     platform="$(rk_detect_platform)"
     [[ "${platform}" != "unknown" ]] || return 1
-    rk_extension_file_path "u-boot/fragments" "u-boot/fragments/${platform}-secure-autodecrypt.config"
+    # v5 (BRANCH=vendor-next) needs its own fragment: the 2017.09 lockdown
+    # lines fail the merge verification there (selects re-enable CMD_PXE;
+    # hidden symbols leave no not-set line).
+    [[ "${BRANCH:-}" == "vendor-next" ]] && suffix="-v5"
+    rk_extension_file_path "u-boot/fragments" "u-boot/fragments/${platform}-secure-autodecrypt${suffix}.config"
 }
 function rk_apply_kconfig_fragment() {
     local _config_tool="$1"
