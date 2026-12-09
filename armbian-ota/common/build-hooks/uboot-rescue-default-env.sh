@@ -1,7 +1,7 @@
 # Stage the rescue-default-env U-Boot patch (v0.8 design section 3.4) into
-# the userpatches overlay for the 2017.09 tree only: v5 carries the same
-# contract as series patches 0012/0013 in the build repo's
-# patch/u-boot/u-boot-seeed/rockchip-v5/ (all boards, no staging).
+# the userpatches overlay. It rewrites CONFIG_BOOTCOMMAND, so it must not
+# ship in the build repo's shared v5 series: builds without this extension
+# would boot an OTA routing env that nothing on disk satisfies.
 
 # Copy a U-Boot patch from patches/ into the userpatches overlay.
 function ota_stage_uboot_patch() {
@@ -30,13 +30,15 @@ function rk_uboot_source_is_v5() {
 	[[ "${BRANCH:-}" == "vendor-next" ]]
 }
 
-# Numeric prefix is load-bearing: plain-name hooks would sort BEFORE
-# seeed_vendor_next_uboot (the hook that flips BOOTPATCHDIR to the v5 dir)
-# and stage into the legacy dir. 800 sorts after 500-defaults and it.
-# v5 needs nothing staged (series 0012/0013 cover it).
+# The 800 prefix keeps this after seeed_vendor_next_uboot, which flips
+# BOOTPATCHDIR to the v5 dir; a plain name would stage into the legacy dir.
+# 801: v5 defconfigs already enable the redundant env.
 function post_family_config__800_seeed_ota_stage_uboot_rescue_default_env() {
-	rk_uboot_source_is_v5 && return 0
-	ota_stage_uboot_patch "seeed-ota-rescue-default-env.patch"
+	if rk_uboot_source_is_v5; then
+		ota_stage_uboot_patch "seeed-ota-rescue-default-env-v5.patch"
+	else
+		ota_stage_uboot_patch "seeed-ota-rescue-default-env.patch"
+	fi
 }
 
 # v5: env/blk.c already implements the redundant protocol behind

@@ -1,0 +1,118 @@
+From: mingzq <north_sea@qq.com>
+Date: Sun, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] rk35xx: fail-safe default environment for OTA rescue routing
+
+Same fail-safe contract and env keys as the legacy patch: on env-blob
+CRC loss the compiled default environment routes into OTA Rescue instead
+of scanning arbitrary media. v5 differences:
+
+- distro_bootcmd is gone; the dispatcher overrides CONFIG_BOOTCOMMAND at
+  the end of each header, plain tail is "bootflow scan -bl"
+- do_booti is rebuilt around struct bootm_info; the lockdown insert
+  moves to the function top
+- upstream env/blk.c implements redundant env; the redundant-env patch
+  is not staged (defconfig keys replace it)
+
+---
+diff --git a/cmd/booti.c b/cmd/booti.c
+index 1a57fe91397..b56a08c83f3 100644
+--- a/cmd/booti.c
++++ b/cmd/booti.c
+@@ -106,6 +106,16 @@ int do_booti(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+ 	int states;
+ 	int ret;
+ 
++#ifdef CONFIG_FIT_SIGNATURE
++	/*
++	 * Verified builds launch kernels only through signed FITs
++	 * (boot_fit / bootm); raw Image execution is unverified, so
++	 * refuse it whatever asked for it.
++	 */
++	printf("booti: raw Image boot is disabled on verified-boot builds\n");
++	return CMD_RET_FAILURE;
++#endif
++
+ 	/* Consume 'booti' */
+ 	argc--; argv++;
+ 
+diff --git a/include/configs/rk3576_common.h b/include/configs/rk3576_common.h
+index 6781f43e941..786bcdf8c5c 100644
+--- a/include/configs/rk3576_common.h
++++ b/include/configs/rk3576_common.h
+@@ -54,10 +54,33 @@
+ 	"fdtoverlay_addr_r=0x52100000\0"	\
+ 	"kernel_comp_size=0x8000000\0"
+ 
++
++/*
++ * Fail-safe on env-blob CRC loss: default env boots the independent
++ * Rescue (ext4 /recovery/ on plain, signed FIT on PARTLABEL=recovery on
++ * raw-FIT secure), else the stock scan. Keys must match fwenv.sh.
++ * Secure: only the signed FIT branch (fs branch is a raw booti, scan
++ * tail boots unsigned media). Plain: fit key is a refusal echo.
++ */
++#if defined(CONFIG_FIT_SIGNATURE)
++#define OTA_RESCUE_ENV_SETTINGS \
++	"ota_rescue_boot_fit=setenv boot_fit_part recovery; env set bootargs \"${bootargs} armbian.bootdev=${devtype} armbian.bootdevnum=${devnum} armbian.ota_role=recovery\"; boot_fit\0" \
++	"ota_rescue_boot=run ota_rescue_boot_fit\0"
++#else
++#define OTA_RESCUE_ENV_SETTINGS \
++	"ota_rescue_boot_fs=ext4load ${devtype} ${devnum}:1 ${kernel_addr_r} /recovery/Image && ext4load ${devtype} ${devnum}:1 ${ramdisk_addr_r} /recovery/uInitrd && ext4load ${devtype} ${devnum}:1 ${fdt_addr_r} /recovery/board.dtb && setenv bootargs \"root=LABEL=armbi_root rootwait rootfstype=ext4 console=ttyFIQ0,1500000n8 armbian.bootdev=${devtype} armbian.bootdevnum=${devnum} armbian.ota_role=recovery\" && booti ${kernel_addr_r} ${ramdisk_addr_r} ${fdt_addr_r}\0" \
++	"ota_rescue_boot_fit=echo \"PLAIN: raw FIT boot refused\"\0" \
++	"ota_rescue_boot=run ota_rescue_boot_fs || bootflow scan -bl\0"
++#endif
++
+ #define CFG_EXTRA_ENV_SETTINGS		\
+ 	"fdtfile=" CONFIG_DEFAULT_FDT_FILE "\0"	\
+ 	ENV_MEM_LAYOUT_SETTINGS		\
++	OTA_RESCUE_ENV_SETTINGS		\
+ 	ROCKCHIP_DEVICE_SETTINGS	\
+ 	"boot_targets=" BOOT_TARGETS "\0"
+ 
++
++#undef CONFIG_BOOTCOMMAND
++#define CONFIG_BOOTCOMMAND "run ota_rescue_boot"
+ #endif /* __CONFIG_RK3576_COMMON_H */
+diff --git a/include/configs/rk3588_common.h b/include/configs/rk3588_common.h
+index 6543f9783a5..0c4f3052fec 100644
+--- a/include/configs/rk3588_common.h
++++ b/include/configs/rk3588_common.h
+@@ -50,10 +50,30 @@
+ 	"kernel_comp_addr_r=0x05480000\0"	\
+ 	"kernel_comp_size=0x2000000\0"
+ 
++
++/*
++ * Fail-safe on env-blob CRC loss: default env boots the independent
++ * Rescue (ext4 /recovery/ on plain, signed FIT on PARTLABEL=recovery on
++ * raw-FIT secure), else the stock scan. Keys must match fwenv.sh.
++ * Secure: only the signed FIT branch (fs branch is a raw booti, scan
++ * tail boots unsigned media). Plain: fit key is a refusal echo.
++ */
++#if defined(CONFIG_FIT_SIGNATURE)
++#define OTA_RESCUE_ENV_SETTINGS \
++	"ota_rescue_boot_fit=setenv boot_fit_part recovery; env set bootargs \"${bootargs} armbian.bootdev=${devtype} armbian.bootdevnum=${devnum} armbian.ota_role=recovery\"; boot_fit\0" \
++	"ota_rescue_boot=run ota_rescue_boot_fit\0"
++#else
++#define OTA_RESCUE_ENV_SETTINGS \
++	"ota_rescue_boot_fs=ext4load ${devtype} ${devnum}:1 ${kernel_addr_r} /recovery/Image && ext4load ${devtype} ${devnum}:1 ${ramdisk_addr_r} /recovery/uInitrd && ext4load ${devtype} ${devnum}:1 ${fdt_addr_r} /recovery/board.dtb && setenv bootargs \"root=LABEL=armbi_root rootwait rootfstype=ext4 console=ttyFIQ0,1500000n8 armbian.bootdev=${devtype} armbian.bootdevnum=${devnum} armbian.ota_role=recovery\" && booti ${kernel_addr_r} ${ramdisk_addr_r} ${fdt_addr_r}\0" \
++	"ota_rescue_boot_fit=echo \"PLAIN: raw FIT boot refused\"\0" \
++	"ota_rescue_boot=run ota_rescue_boot_fs || bootflow scan -bl\0"
++#endif
++
+ #define CFG_EXTRA_ENV_SETTINGS		\
+ 	"fdtfile=" CONFIG_DEFAULT_FDT_FILE "\0"	\
+ 	"partitions=" PARTS_DEFAULT	\
+ 	ENV_MEM_LAYOUT_SETTINGS		\
++	OTA_RESCUE_ENV_SETTINGS		\
+ 	ROCKCHIP_DEVICE_SETTINGS	\
+ 	"boot_targets=" BOOT_TARGETS "\0"
+ 
+@@ -63,4 +83,7 @@
+ #define GICC_BASE                       0xfe600000
+ #define CONFIG_LIB_HW_RAND
+ 
++
++#undef CONFIG_BOOTCOMMAND
++#define CONFIG_BOOTCOMMAND "run ota_rescue_boot"
+ #endif /* __CONFIG_RK3588_COMMON_H */
