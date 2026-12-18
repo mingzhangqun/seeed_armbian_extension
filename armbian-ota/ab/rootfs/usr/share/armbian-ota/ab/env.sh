@@ -125,13 +125,12 @@ ab_env_repair_defaults() {
     ab_env_set_if_missing boot_success "${current_slot}"
 }
 
-# U-Boot environment validation. Filesystem-leg contract is dual-shape:
-# 2017.09 distro chain (devplist scan) or v5 bootstd targeted scan
-# (ab_scan_part); the bootcmd itself names the shape.
+# U-Boot environment validation. The bootcmd is lineage-crossing: raw-fit
+# leg is identical on both trees, the filesystem leg boots v5 via the
+# targeted bootflow scan with a direct /boot.scr fallback leg for 2017.09.
 ab_env_slot_boot_ready() {
-    local bootcmd scan preboot devtype devnum part_a part_b boot_mode fit_selector boot_part_selector
+    local bootcmd preboot devtype devnum part_a part_b boot_mode fit_selector boot_part_selector
     bootcmd="$(ab_env_get bootcmd)"
-    scan="$(ab_env_get scan_dev_for_boot_part)"
     preboot="$(ab_env_get ab_preboot)"
     devtype="$(ab_env_get ab_boot_devtype)"
     devnum="$(ab_env_get ab_boot_devnum)"
@@ -160,19 +159,17 @@ ab_env_slot_boot_ready() {
         return
     fi
 
+    # Filesystem leg: selector feeds ab_scan_part (env values stay raw,
+    # unexpanded ${devtype}${devnum}:), bootflow scan first with the
+    # ext4load+source fallback carrying the bootdev token.
     [[ "${boot_part_selector}" == *ab_boot_devtype* &&
-        "${boot_part_selector}" == *boot_slot* ]] || return 1
-    if [[ "${bootcmd}" == *"bootflow scan -b"* ]]; then
-        # v5: match the scan target literally — env values stay raw
-        # (unexpanded ${devtype}${devnum}:), not resolved.
-        [[ "${boot_part_selector}" == *ab_scan_part* &&
-            "${bootcmd}" == *'${devtype}${devnum}:'* ]]
-    else
-        # 2017.09 distro chain: devplist loop over the slot partition.
-        [[ "${scan}" == *"run ab_select_boot_part"* &&
-            "${scan}" == *"run scan_dev_for_boot"* &&
-            "${bootcmd}" == *"run distro_bootcmd"* ]]
-    fi
+        "${boot_part_selector}" == *boot_slot* &&
+        "${boot_part_selector}" == *ab_scan_part* &&
+        "${bootcmd}" == *'${devtype}${devnum}:'* &&
+        "${bootcmd}" == *'ext4load'* &&
+        "${bootcmd}" == *'source ${scriptaddr}'* &&
+        "${bootcmd}" == *'bootflow scan -b'* &&
+        "${bootcmd}" == *armbian.bootdev* ]]
 }
 
 # Retry ceiling from the initial env; every env state transition resets
