@@ -8,9 +8,8 @@ OTA_TMP_DIR="${OTA_TMP_DIR:-/var/run/armbian-ota}"
 OTA_LOCK_FILE="${OTA_LOCK_FILE:-/var/run/armbian-ota.lock}"
 OTA_LOG_DIR="${OTA_LOG_DIR:-/var/log/armbian-ota}"
 OTA_LOG_FILE="${OTA_LOG_FILE:-${OTA_LOG_DIR}/ota.log}"
-# Free-space headroom the staging space gate demands on top of the package
-# itself (outer tar + extracted members ≈ package size × 2). Shared by both
-# backends' space gates.
+# Free-space headroom the staging space gate demands on top of the extracted
+# members (metadata, scratch, live upper-layer writes). Shared by both backends.
 OTA_SPACE_MARGIN_MB="${OTA_SPACE_MARGIN_MB:-512}"
 
 # OTA package payload file names shared by A/B and recovery modes.
@@ -60,52 +59,35 @@ ota_resolve_payload_names() {
 #      sources from a device-mapper node
 
 # ===== staging-space estimation ==============================================
-# Outer-package size is not an upper bound for compressed payload members.
-# Modern packages carry extracted apparent-size stamps; an encrypted rootfs
-# also needs plaintext tar space after its ciphertext has been staged.
+# Staging holds only the package members (the rootfs tree is streamed onto its
+# partition), so the members' own sizes from one tar listing are the footprint.
 ota_staging_payload_bytes() {
-    local package_path="$1"
-    local root_bytes boot_bytes encrypted_bytes=0 boot_compressed_bytes=0
+    local package_path="$1" listing root_staged boot_staged
 
-    root_bytes="$(package_env_get_value "ROOTFS_BYTES" || true)"
-    boot_bytes="$(package_env_get_value "BOOT_BYTES" || true)"
-    case "${root_bytes}" in ''|*[!0-9]*) root_bytes="" ;; esac
-    case "${boot_bytes}" in ''|*[!0-9]*) boot_bytes="" ;; esac
-
-    if [ -n "${root_bytes}" ] && [ -n "${boot_bytes}" ]; then
-        if [ "$(package_env_get_value "OTA_ENCRYPTED" || true)" = "yes" ]; then
-            encrypted_bytes="$(ota_staging_member_size "${package_path}" "rootfs.tar.*.enc")"
-            [ -n "${encrypted_bytes}" ] ||
-                error_exit "Encrypted OTA package has no rootfs ciphertext for staging estimation"
-        fi
-        if [ "$(package_env_get_value "BOOT_KIND" || true)" != "itb" ]; then
-            boot_compressed_bytes="$(ota_staging_member_size "${package_path}" "boot.tar.*")"
-            [ -n "${boot_compressed_bytes}" ] ||
-                error_exit "OTA package has no compressed boot member for staging estimation"
-        fi
-        printf '%s\n' "$((root_bytes + boot_bytes + encrypted_bytes + boot_compressed_bytes))"
-        return 0
+    # stdout is the value channel here, so the reason goes to stderr
+    listing="$(tar -tvf "${package_path}" 2>/dev/null)" ||
+        error_exit "Cannot list OTA package for staging estimation: ${package_path}" >&2
+    root_staged="$(ota_staging_member_size "${listing}" "rootfs.tar.*")"
+    if [ "$(package_env_get_value "BOOT_KIND" || true)" = "itb" ]; then
+        boot_staged="$(ota_staging_member_size "${listing}" "boot.itb")"
+    else
+        boot_staged="$(ota_staging_member_size "${listing}" "boot.tar.*")"
     fi
+    [ "${root_staged}" -gt 0 ] && [ "${boot_staged}" -gt 0 ] ||
+        error_exit "OTA package has no rootfs/boot member for staging estimation: ${package_path}" >&2
 
-    # Legacy packages have no extracted-size stamps. Their old 2x heuristic is
-    # explicitly not a proof of capacity; fail closed when stamps are available
-    # only partially, and retain compatibility for truly old packages.
-    if [ -n "${root_bytes}" ] || [ -n "${boot_bytes}" ]; then
-        error_exit "OTA package has incomplete ROOTFS_BYTES/BOOT_BYTES stamps; cannot guarantee staging capacity"
+    # Encrypted: the decrypted plaintext tar (within one AES block of the
+    # ciphertext) coexists with the .enc until verification drops it.
+    if [ "$(package_env_get_value "OTA_ENCRYPTED" || true)" = "yes" ]; then
+        root_staged=$((root_staged * 2))
     fi
-    local pkg_size
-    pkg_size="$(stat -c%s "${package_path}" 2>/dev/null)" ||
-        error_exit "Cannot determine OTA package size: ${package_path}"
-    log_warn "Legacy OTA package has no extracted-size stamps; using conservative 2x staging estimate"
-    printf '%s\n' "$((pkg_size * 2))"
+    printf '%s\n' "$((root_staged + boot_staged))"
 }
 
+# $1 = tar -tv listing, $2 = member name regex; summed size, 0 when absent.
 ota_staging_member_size() {
-    local package_path="$1" pattern="$2"
-    tar -tvf "${package_path}" 2>/dev/null |
-        awk -v pattern="${pattern}" '$6 ~ pattern { total += $3 } END {
-            if (total > 0) print total
-        }'
+    printf '%s\n' "${1}" |
+        awk -v pattern="${2}" '$6 ~ pattern { total += $3 } END { print total + 0 }'
 }
 
 ota_check_staging_free_space() {
@@ -114,9 +96,10 @@ ota_check_staging_free_space() {
 
     load_package_env_metadata "${package_path}" ||
         error_exit "Cannot read OTA package metadata for staging estimation: ${package_path}"
-    avail="$(df -B1 --output=avail "${directory}" 2>/dev/null | tail -n1)"
-    [ -n "${avail}" ] || error_exit "Cannot read OTA staging free space: ${directory}"
-    payload_bytes="$(ota_staging_payload_bytes "${package_path}")" || return 1
+    avail="$(df -B1 --output=avail "${directory}" 2>/dev/null | tail -n1 | tr -d ' ')"
+    case "${avail}" in ''|*[!0-9]*) error_exit "Cannot read OTA staging free space: ${directory}" ;; esac
+    # The subshell already logged the reason; exit, since no set -e stops the caller.
+    payload_bytes="$(ota_staging_payload_bytes "${package_path}")" || exit 1
     margin=$((OTA_SPACE_MARGIN_MB * 1024 * 1024))
     need=$((payload_bytes + extra_bytes + margin))
     if [ "${avail}" -lt "${need}" ]; then
