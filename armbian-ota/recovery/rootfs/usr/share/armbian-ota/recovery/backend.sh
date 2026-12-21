@@ -78,7 +78,8 @@ recovery_check_space() {
     local package_path="$1" want_backup="$2"
     local backup_est=0
 
-    if [ "${want_backup}" = "yes" ]; then
+    # Only a missing/invalid backup gets rebuilt; a valid one already sits in avail.
+    if [ "${want_backup}" = "yes" ] && recovery_backup_needed; then
         local lower_used boot_used raw_dev part_sz
         lower_used="$(du -sb /media/root-ro 2>/dev/null | awk '{print $1}')"
         raw_dev="$(recovery_raw_boot_dev || true)"
@@ -325,6 +326,9 @@ recovery_create_backup() {
         ) || _backup_fail "Backup: failed to pack boot tree"
         (cd "${work}" && sha256sum boot.tar.zst > boot.sha256)
     fi
+    # boot-tree was only the identity/tar source; publish the sealed copy alone
+    rm -rf "${boot_tree}" 2>/dev/null ||
+        log_warn "Backup: could not remove boot staging tree (dead weight only)"
 
     # 4) metadata
     ota_write_payload_env "${work}" "${payload_id}" "zst" \
@@ -390,6 +394,8 @@ recovery_start_ota() {
     recovery_require_tools
     recovery_require_transaction_store
     assert_package_mode_matches "${package_path}" "recovery"
+    # Only commit sweeps staging; a start killed mid-backup leaves GBs that skew the space gate.
+    rm -rf "${OTA_STAGING_DIR}"/backup.* 2>/dev/null || true
 
     # 1) cheapest checks first; dual-payload assertion on the extracted dir.
     recovery_check_package_metadata "${package_path}" "${force}"
