@@ -27,5 +27,8 @@ ab_select_fit_slot=if test "${boot_slot}" = "b"; then setenv boot_fit_part boot_
 # Filesystem leg works on both lineages: v5 uses the targeted bootflow
 # scan, 2017.09 (no bootflow command) falls through to the direct
 # /boot.scr load. The fallback lives here because a CRC-valid env blob
-# shadows the compiled defaults.
-bootcmd=run ab_preboot; setenv bootargs "${bootargs} armbian.bootdev=${devtype} armbian.bootdevnum=${devnum}"; if test "${ab_boot_mode}" = "raw-fit"; then run ab_select_fit_slot; setenv bootargs "${bootargs} armbian.slot=${boot_slot}"; boot_fit; else run ab_select_boot_part; if test -z "${ab_scan_part}"; then setenv ab_scan_part 1; fi; bootflow scan -b ${devtype}${devnum}:${ab_scan_part}; ext4load ${devtype} ${devnum}:${ab_scan_part} ${scriptaddr} /boot.scr && source ${scriptaddr}; fi
+# shadows the compiled defaults. The sourced boot.scr loads armbianEnv,
+# DTB and kernel from ${distro_bootpart} and defaults it to 1 when unset,
+# so the fallback hands ab_scan_part over right before source -- without
+# that handoff a slot-b trial boots slot-a's kernel and rolls back.
+bootcmd=run ab_preboot; setenv bootargs "${bootargs} armbian.bootdev=${devtype} armbian.bootdevnum=${devnum}"; if test "${ab_boot_mode}" = "raw-fit"; then run ab_select_fit_slot; setenv bootargs "${bootargs} armbian.slot=${boot_slot}"; boot_fit; else run ab_select_boot_part; if test -z "${ab_scan_part}"; then setenv ab_scan_part 1; fi; bootflow scan -b ${devtype}${devnum}:${ab_scan_part}; ext4load ${devtype} ${devnum}:${ab_scan_part} ${scriptaddr} /boot.scr && setenv distro_bootpart ${ab_scan_part} && source ${scriptaddr}; fi
