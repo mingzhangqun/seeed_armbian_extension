@@ -728,14 +728,6 @@ jobs:
           echo "=== env forwarding in docker.sh ==="
           grep -nE 'CRYPTROOT_PASSPHRASE|SEEED_EXTENSION_(REPO|REF)' lib/functions/host/docker.sh
 
-      - name: Patch radxa-aic8800 extension against GitHub flakiness
-        # Deb-validate the CI cache and fall back to the GitHub asset API.
-        run: |
-          cd armbian-build
-          git apply "${GITHUB_WORKSPACE}/.github/patchs/radxa-aic8800.sh.patch"
-          echo "=== patched radxa-aic8800.sh ==="
-          grep -n "aic8800_download_file_with_cache\|AIC8800_GITHUB_TOKEN" extensions/radxa-aic8800.sh | head -5
-
       - name: Pre-create rkbin symlink for A/B OTA
         if: ${{ matrix.profile == 'ab' }}
         run: |
@@ -792,12 +784,6 @@ jobs:
           restore-keys: |
             ccache-arm64-${{ matrix.board }}-vendor-
             ccache-arm64-${{ matrix.board }}-
-
-      - name: Restore AIC8800 download cache
-        uses: actions/cache@v4
-        with:
-          path: armbian-build/cache/radxa-aic8800-debs
-          key: aic8800-v10
 
       # Skip rootfs cache to preserve the 10 GiB cache for kernel debs.
 
